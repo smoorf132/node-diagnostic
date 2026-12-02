@@ -75,6 +75,9 @@ node-diagnostic.sh v$ND_VERSION — модульный тулкит ноды (Re
   guard  {on [--geo ru]|off|status|reattach|allow IP|unallow IP|update-geo|confirm}
                                  Защита от DDoS (XDP + tc + NOTRACK): вариант 1 — только Россия, вариант 2 — весь мир
   ssh-port [ПОРТ]                Смена SSH-порта без лок-аута (sshd + firewall, проверка входа, откат)
+  ssh-keys [list|add [КЛЮЧ]|del №|ОТПЕЧАТОК|edit] [--user ИМЯ]
+                                 SSH authorized_keys: список с отпечатками, добавить/удалить, правка
+                                 в редакторе; проверка ssh-keygen, бэкап, защита от удаления последнего
   balancer {install|add SNI HOST:PORT[,…]|del SNI|default SNI|list|status|apply|log on|off|log [-f]}
                                  Балансер: nginx stable (nginx.org), SNI → upstream'ы нод с proxy-protocol
   menu                           Интерактивное меню (по умолчанию в TTY)
@@ -104,9 +107,10 @@ menu() {
         echo -e "   ${C}${BOLD}[12]${NC} Защита от DDoS     ${DIM}XDP: только Россия / весь мир${NC}"
         echo -e "   ${C}${BOLD}[13]${NC} Балансер nginx     ${DIM}SNI → ноды, proxy-protocol${NC}"
         echo -e "   ${C}${BOLD}[14]${NC} Управление нодой   ${DIM}домены, обновление, ядро Xray${NC}"
+        echo -e "   ${C}${BOLD}[15]${NC} SSH-ключи          ${DIM}authorized_keys: список/добавить/удалить${NC}"
         echo -e "    ${C}${BOLD}[0]${NC} Выход"
         echo
-        printf "  ${BOLD}Выбор${NC} ${DIM}[0-14]${NC}: "
+        printf "  ${BOLD}Выбор${NC} ${DIM}[0-15]${NC}: "
         local c; read -r c
         echo
         case "$c" in
@@ -124,6 +128,7 @@ menu() {
             12) menu_guard ;;
             13) menu_balancer ;;
             14) menu_node ;;
+            15) run sshkeys menu ;;
             0|q|"") echo -e "  ${DIM}выход${NC}"; return 0 ;;
             *) echo -e "  ${Y}нет такого пункта${NC}" ;;
         esac
@@ -479,6 +484,7 @@ case "$cmd" in
     guard|ddos)            run guard "$@" ;;
     balancer|lb)           run balancer "$@" ;;
     ssh-port|sshport)      run sshport "$@" ;;
+    ssh-keys|sshkeys|keys) run sshkeys "$@" ;;
     certs|cert|ssl)        run certs "$@" ;;
     warp)                  run warp "$@" ;;
     ipv6)                  run ipv6 "$@" ;;

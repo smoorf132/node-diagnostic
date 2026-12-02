@@ -33,6 +33,7 @@
 | `warp`     | WARP Native: интерфейс `warp` для outbound Xray | да (по подтверждению) |
 | `ipv6`     | включить/выключить IPv6 (sysctl `disable_ipv6`) | да |
 | `ssh-port` | быстрая смена SSH-порта: sshd + firewall + SELinux, проверка входа, откат | да (по подтверждению входа) |
+| `ssh-keys` | редактирование SSH `authorized_keys`: список с отпечатками, добавить/удалить, правка в редакторе | да (бэкап, проверка `ssh-keygen`) |
 | `rollback` | снять всё, что наложил `optimize` | да |
 
 ## Структура
@@ -56,6 +57,7 @@ modules/
   warp.sh                   WARP Native (distillium/warp-native)
   ipv6.sh                   включение/выключение IPv6
   sshport.sh                смена SSH-порта без лок-аута
+  sshkeys.sh                редактирование SSH authorized_keys
   shape.sh                  per-IP eBPF-шейпер (оркестратор)
   nd-shaper.bpf.c           BPF-программа шейпера (clsact + EDT)
   shape_ctrl.py             программирование BPF-карт через bpftool
@@ -367,6 +369,20 @@ sudo bash node-diagnostic.sh certs manual example.com   # загрузить с�
 ## `ipv6` — IPv6 на ноде
 
 Пункт меню **[11]** и команда `ipv6 [status|on|off]`. Значение пишется в `/etc/sysctl.d/99-remnawave-ipv6.conf`: это тот же файл, что у remnawave-reverse-proxy, поэтому две настройки не конфликтуют. Старые ключи вычищаются из `/etc/sysctl.conf`. После включения проверяется, что sysctl применился (`ipv6.disable=1` в GRUB он молча игнорирует). Если глобального адреса нет, установщик предлагает обновить сеть (netplan / ifupdown / networkd) и подсказывает, где прописать адрес. Если SSH-сессия идёт по IPv6, перед выключением спрашивается подтверждение. В `rollback` не входит.
+
+## `ssh-keys` — редактирование authorized_keys
+
+Пункт меню **[15]** и команда `ssh-keys`. Файл — `~/.ssh/authorized_keys` пользователя `SUDO_USER` (или `--user ИМЯ`).
+
+```bash
+sudo bash node-diagnostic.sh ssh-keys                      # список с отпечатками + меню
+sudo bash node-diagnostic.sh ssh-keys add "ssh-ed25519 AAAA… me@pc"
+cat id_ed25519.pub | sudo bash node-diagnostic.sh ssh-keys add
+sudo bash node-diagnostic.sh ssh-keys del 2                # по номеру, SHA256:-отпечатку или части комментария
+sudo bash node-diagnostic.sh ssh-keys edit                 # в $EDITOR, с проверкой перед записью
+```
+
+Каждая строка проверяется `ssh-keygen`: битый ключ — файл не тронут. Дубликаты пропускаются, запись атомарна, прежний файл копируется в `/var/backups/node-diagnostic`, права `700/600` и владелец сохраняются. Удаление последнего ключа требует подтверждения (`--yes` в скриптах): при выключенном входе по паролю это лок-аут.
 
 ## `ssh-port` — смена SSH-порта без лок-аута
 

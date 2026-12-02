@@ -247,6 +247,26 @@ if [ "$rc" = "1" ] && [ ! -e /etc/ssh/sshd_config.d/99-node-diagnostic-port.conf
 else
     bad "ssh-port без TTY (rc=$rc)"
 fi
+# ssh-keys: add/list/del на временном файле (--file), без root и без трогания ~/.ssh
+bash modules/sshkeys.sh help >/dev/null 2>&1 && ok "ssh-keys help" || bad "ssh-keys help"
+bash modules/sshkeys.sh bogus >/dev/null 2>&1; [ "$?" = "2" ] && ok "ssh-keys отвергает мусор (rc=2)" || bad "ssh-keys bogus rc"
+if command -v ssh-keygen >/dev/null 2>&1; then
+    skd=$(mktemp -d); skf="$skd/authorized_keys"
+    ssh-keygen -q -t ed25519 -N '' -C 'k1@test' -f "$skd/k1" && ssh-keygen -q -t ed25519 -N '' -C 'k2@test' -f "$skd/k2"
+    export BACKUP_DIR="$skd/bk" FIX_LOG="$skd/fix.log"
+    sk() { bash modules/sshkeys.sh --file "$skf" "$@"; }
+    sk add "$(cat "$skd/k1.pub")" </dev/null >/dev/null 2>&1 && [ "$(grep -c ssh-ed25519 "$skf")" = 1 ] && ok "ssh-keys add" || bad "ssh-keys add"
+    sk add "$(cat "$skd/k1.pub")" </dev/null >/dev/null 2>&1; [ "$(grep -c ssh-ed25519 "$skf")" = 1 ] && ok "ssh-keys add: дубликат пропущен" || bad "ssh-keys дубликат"
+    cat "$skd/k2.pub" | sk add >/dev/null 2>&1; [ "$(grep -c ssh-ed25519 "$skf")" = 2 ] && ok "ssh-keys add из stdin" || bad "ssh-keys stdin"
+    sk add "ssh-ed25519 мусор" </dev/null >/dev/null 2>&1; rc=$?
+    [ "$rc" != 0 ] && [ "$(grep -c ssh-ed25519 "$skf")" = 2 ] && ok "ssh-keys: битый ключ отвергнут, файл цел" || bad "ssh-keys битый ключ"
+    sk list </dev/null 2>&1 | grep -q 'k2@test' && ok "ssh-keys list" || bad "ssh-keys list"
+    sk del k1@test </dev/null >/dev/null 2>&1; { grep -q 'k1@test' "$skf" || ! grep -q 'k2@test' "$skf"; } && bad "ssh-keys del по комментарию" || ok "ssh-keys del по комментарию"
+    # последний ключ без TTY/--yes не удаляется
+    sk del 1 </dev/null >/dev/null 2>&1; [ "$(grep -c ssh-ed25519 "$skf")" = 1 ] && ok "ssh-keys: последний ключ защищён" || bad "ssh-keys последний ключ"
+    sk --yes del 1 </dev/null >/dev/null 2>&1; [ "$(grep -c ssh-ed25519 "$skf")" = 0 ] && ok "ssh-keys del --yes последнего" || bad "ssh-keys del --yes"
+    unset BACKUP_DIR FIX_LOG; rm -rf "$skd"
+fi
 # selfsteal от DigneZzZ убран — теперь часть install node
 bash modules/install.sh selfsteal >/dev/null 2>&1; [ "$?" = "2" ] && ok "install selfsteal → указатель на install node (rc=2)" || bad "install selfsteal rc"
 
