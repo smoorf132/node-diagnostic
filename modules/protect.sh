@@ -7,9 +7,9 @@
 #
 # Standalone:  sudo bash modules/protect.sh [--role node|balancer] [--panel-ip X.X.X.X] [--node-port N]
 #              [--ssh-from IP|CIDR|any] [--out DIR]
-#              [--hy2 y|n] [--trust IP|CIDR]... [--bridge-port N|off] [--bridge-from IP|CIDR]...
+#              [--hy2 y|n] [--trust IP|CIDR]... [--bridge-port N[,N…]|off] [--bridge-from IP|CIDR]...
 # На лету:     protect trust {add|del} IP|CIDR… | trust list
-#              protect bridge {add|del} IP|CIDR… | bridge port N|off | bridge list
+#              protect bridge {add|del} IP|CIDR… | bridge port N[,N…]|off | bridge list
 # SSH без --ssh-from: вся подсеть NetBird, если текущая сессия пришла через неё, иначе IP сессии.
 # Как модуль:  source lib/common.sh; source modules/protect.sh; protect_generate
 
@@ -183,6 +183,31 @@ protect_conf_save() {
 # yes/no → y|n; rc 1 — ни то, ни другое
 _yn() { case "$1" in y|Y|yes|Yes|YES|д|Д|да|Да) echo y ;; n|N|no|No|NO|н|Н|нет|Нет) echo n ;; *) return 1 ;; esac; }
 
+# _bridge_ports СПИСОК SSH_PORT ЧТО → канон списка портов мостов: «8443 8444» (по возрастанию, без дублей).
+# Разделители — запятая и пробел; off или пусто → пусто. Ошибка — die (вызывать: X=$(…) || exit 1).
+_bridge_ports() {
+    local ssh=$2 what=$3 p out=""
+    local -a a
+    read -ra a <<< "${1//,/ }"
+    [ "${#a[@]}" -eq 1 ] && [ "${a[0]}" = off ] && return 0
+    for p in ${a[@]+"${a[@]}"}; do
+        [[ "$p" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$p))" -ge 1 ] && [ "$((10#$p))" -le 65535 ] \
+            || die "$what: порт мостов — число 1-65535 (несколько — через запятую: 8443,8444) или off, получено: $p"
+        p=$((10#$p))
+        case "$p" in 443|80|"$ssh"|"$NODE_PORT")
+            die "$what: порт мостов $p занят под 443/80/SSH/NODE_PORT — выбери другой (напр. 8443)" ;;
+        esac
+        out="$out $p"
+    done
+    [ -n "$out" ] || return 0
+    # shellcheck disable=SC2086
+    printf '%s\n' $out | sort -nu | tr '\n' ' ' | sed 's/ $//'
+}
+# _nft_dports «8443 8444» → nft-выражение порта: 8443 или { 8443, 8444 }
+_nft_dports() {
+    case "$1" in *" "*) echo "{ ${1// /, } }" ;; *) echo "$1" ;; esac
+}
+
 protect_generate() {
     local ssh_port ssh_ip ssh_src nb_addr nb="" out
     out=$(protect_out_dir)
@@ -203,7 +228,7 @@ protect_generate() {
         case "$CONF_PRESENT" in *" BAN_NETS "*) BAN_NETS=$CONF_BAN_NETS ;; esac
     fi
     HY2=$(_yn "${HY2:-y}") || die "protect: --hy2 ждёт y или n, получено: $HY2"
-    [ "$BRIDGE_PORT" = off ] && BRIDGE_PORT=""
+    BRIDGE_PORT=$(_bridge_ports "$BRIDGE_PORT" "" protect) || exit 1
     if [ "$ROLE" = balancer ]; then
         # балансер — nginx stream по TCP: ни UDP, ни порта мостов, ни канала панели
         HY2=n; PANEL_IP=""; NODE_PORT=""
@@ -212,13 +237,8 @@ protect_generate() {
     TRUST_NETS=$(_nets_clean "$CONF_TRUST_NETS $TRUST_NETS" TRUST_NETS)
     BRIDGE_NETS=$(_nets_clean "$CONF_BRIDGE_NETS $BRIDGE_NETS" BRIDGE_NETS)
     [ "$ROLE" = node ] && [ -z "$NODE_PORT" ] && NODE_PORT=$(detect_node_port || echo "")
-    if [ -n "$BRIDGE_PORT" ]; then
-        [[ "$BRIDGE_PORT" =~ ^[0-9]+$ ]] && [ "$BRIDGE_PORT" -ge 1 ] && [ "$BRIDGE_PORT" -le 65535 ] \
-            || die "protect: порт мостов — число 1-65535 или off, получено: $BRIDGE_PORT"
-        case "$BRIDGE_PORT" in 443|80|"$ssh_port"|"$NODE_PORT")
-            die "protect: порт мостов $BRIDGE_PORT занят под 443/80/SSH/NODE_PORT — выбери другой (напр. 8443)" ;;
-        esac
-    fi
+    # повторно — теперь известны SSH-порт и NODE_PORT
+    BRIDGE_PORT=$(_bridge_ports "$BRIDGE_PORT" "$ssh_port" protect) || exit 1
     # откуда пускать SSH: явный --ssh-from → вся подсеть NetBird, если текущая сессия
     # пришла через неё (админ ходит по NetBird) → IP текущей сессии
     if [ "$SSH_FROM" = any ]; then
@@ -350,7 +370,7 @@ _gen_nft() {
     case "$ssh_ip" in *:*) ssh_saddr="ip6 saddr"; ssh_set=ssh_rate6; ssh_key=$K6 ;; esac
     case "$panel"  in *:*) panel_type="ipv6_addr"; panel_saddr="ip6 saddr" ;; esac
 
-    local ports="443/tcp (VLESS/Reality)" ssh_rules udp_rules="" trusted_udp="" bridge_rules="" panel_rules=""
+    local ports="443/tcp (VLESS/Reality)" ssh_rules udp_rules="" trusted_udp="" bridge_rules="" panel_rules="" bdp
     local what="Remnawave-ноды"
     if [ "$ROLE" = balancer ]; then
         what="балансера (nginx stream: SNI → ноды)"; ports="443/tcp (SNI → upstream'ы нод)"
@@ -395,13 +415,14 @@ _gen_nft() {
         udp dport 443 accept"
     fi
     if [ -n "$BRIDGE_PORT" ]; then
-        ports="$ports, $BRIDGE_PORT/tcp (мосты/балансеры — только пул bridge4/6)"
+        bdp=$(_nft_dports "$BRIDGE_PORT")
+        ports="$ports, ${BRIDGE_PORT// /,}/tcp (мосты/балансеры — только пул bridge4/6)"
         bridge_rules="
-        # $BRIDGE_PORT — мосты и балансеры (xray + proxy-protocol): ТОЛЬКО пул bridge4/6, лимитов нет —
+        # ${BRIDGE_PORT// /,} — мосты и балансеры (xray + proxy-protocol): ТОЛЬКО пул bridge4/6, лимитов нет —
         # за одним IP балансера идут все его клиенты. Пул: protect bridge add|del <IP|CIDR>.
         # Порт идёт через conntrack (guard его не берёт): nf_conntrack_max масштабирует optimize
-        tcp dport $BRIDGE_PORT ip saddr @bridge4 counter accept comment \"nd:bridge\"
-        tcp dport $BRIDGE_PORT ip6 saddr @bridge6 counter accept comment \"nd:bridge\"
+        tcp dport $bdp ip saddr @bridge4 counter accept comment \"nd:bridge\"
+        tcp dport $bdp ip6 saddr @bridge6 counter accept comment \"nd:bridge\"
 "
     fi
 
@@ -529,10 +550,10 @@ _gen_ufw() {
     [ "$ROLE" != balancer ] \
         && panel_line="ufw allow from $panel to any port $node_port proto tcp comment 'Remnawave control-API (панель)'"
     if [ -n "$BRIDGE_PORT" ]; then
-        bridge="# порт мостов/балансеров $BRIDGE_PORT — только пул (в ufw правится руками: ufw allow from <IP> to any port $BRIDGE_PORT proto tcp)"
+        bridge="# порт мостов/балансеров ${BRIDGE_PORT// /,} — только пул (в ufw правится руками: ufw allow from <IP> to any port ${BRIDGE_PORT// /,} proto tcp)"
         for n in $BRIDGE_NETS; do
             bridge="$bridge
-ufw allow from $n to any port $BRIDGE_PORT proto tcp comment 'мост/балансер'"
+ufw allow from $n to any port ${BRIDGE_PORT// /,} proto tcp comment 'мост/балансер'"
         done
     fi
     cat > "$out/firewall-ufw.sh" <<EOF
@@ -679,7 +700,7 @@ $ssh_note
     sudo bash $nd protect trust del <IP|CIDR>...
     sudo bash $nd protect trust list                  # conf + живой set + счётчики
   Порт мостов/балансеров (xray + proxy-protocol, напр. 8443) — открыт ТОЛЬКО пулу bridge4/6:
-    sudo bash $nd protect bridge port 8443            # открыть порт (off — закрыть, пул сохранится)
+    sudo bash $nd protect bridge port 8443            # открыть порт (8443,8444 — несколько; off — закрыть, пул сохранится)
     sudo bash $nd protect bridge add <IP_балансера>   # пул: балансеры (rr balancer) и мосты
     sudo bash $nd protect bridge del <IP>
     sudo bash $nd protect bridge list
@@ -711,8 +732,11 @@ _live_ok()    { have nft && need_root && nft list table inet node_protect >/dev/
 _live_chain() { nft -a list chain inet node_protect input 2>/dev/null; }
 # _live_handle REGEX → handle первого правила input, чья строка матчит REGEX (grep -E)
 _live_handle() { _live_chain | grep -E "$1" | head -n1 | sed -n 's/.*# handle \([0-9][0-9]*\)$/\1/p'; }
-# порт из правил nd:bridge живой таблицы (пусто — правил нет)
-_live_bridge_port() { _live_chain | grep '"nd:bridge"' | grep -oE 'tcp dport [0-9]+' | head -n1 | tr -cd '0-9'; }
+# порты из правил nd:bridge живой таблицы, канон «8443 8444» (пусто — правил нет)
+_live_bridge_port() {
+    _live_chain | grep '"nd:bridge"' | head -n1 | grep -oE 'tcp dport (\{[^}]*\}|[0-9]+)' | grep -oE '[0-9]+' \
+        | sort -nu | tr '\n' ' ' | sed 's/ $//'
+}
 
 # _live_rules ЯКОРЬ_REGEX ПРАВИЛО… → строки батча: insert перед якорем (порядок сохраняется), без якоря — add
 _live_rules() {
@@ -757,8 +781,8 @@ _live_apply() {
                 if _live_chain | grep -q 'node_protect drop'; then a='node_protect drop'
                 else a='^[[:space:]]*counter packets [0-9]+ bytes [0-9]+ drop'; fi
                 _live_rules "$a" \
-                    "tcp dport $BRIDGE_PORT ip saddr @bridge4 counter accept comment \"nd:bridge\"" \
-                    "tcp dport $BRIDGE_PORT ip6 saddr @bridge6 counter accept comment \"nd:bridge\"")$_PNL"
+                    "tcp dport $(_nft_dports "$BRIDGE_PORT") ip saddr @bridge4 counter accept comment \"nd:bridge\"" \
+                    "tcp dport $(_nft_dports "$BRIDGE_PORT") ip6 saddr @bridge6 counter accept comment \"nd:bridge\"")$_PNL"
         fi
     fi
     if [ "$act" = add ]; then
@@ -829,18 +853,11 @@ protect_live() {
             else printf -v "$var" '%s' "$(_nets_del "${!var}" $nets)"; fi ;;
         port)
             [ "$kind" = bridge ] || die "protect trust: port есть только у bridge"
-            [ $# -gt 0 ] || die "protect bridge port <ПОРТ>|off"
-            if [ "$1" = off ]; then BRIDGE_PORT=""
-            else
-                [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ] || die "protect bridge port: число 1-65535 или off"
-                ssh_port=$(detect_ssh_port)
-                case "$1" in 443|80|"$ssh_port"|"$NODE_PORT")
-                    die "protect bridge port: $1 занят под 443/80/SSH/NODE_PORT — выбери другой (напр. 8443)" ;;
-                esac
-                BRIDGE_PORT=$1
-            fi ;;
+            [ $# -gt 0 ] || die "protect bridge port <ПОРТ>[,<ПОРТ>…]|off"
+            ssh_port=$(detect_ssh_port)
+            BRIDGE_PORT=$(_bridge_ports "$*" "$ssh_port" "protect bridge port") || exit 1 ;;
         list) _live_list "$kind"; return 0 ;;
-        *) die "protect $kind: add|del <IP|CIDR>…, list$([ "$kind" = bridge ] && echo ", port <ПОРТ>|off")" ;;
+        *) die "protect $kind: add|del <IP|CIDR>…, list$([ "$kind" = bridge ] && echo ", port <ПОРТ>[,<ПОРТ>…]|off")" ;;
     esac
 
     protect_conf_save "$out" || die "не записал $out/protect.conf"
@@ -910,9 +927,10 @@ protect_main() {
                 if [ "$1" = --trust ]; then TRUST_NETS="$TRUST_NETS $c"; else BRIDGE_NETS="$BRIDGE_NETS $c"; fi
                 shift ;;
             --bridge-port)
+                # несколько портов — через запятую (8443,8444); off — выключить
                 n=${2:-}
-                [ "$n" = off ] || { [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 65535 ]; } \
-                    || die "protect: --bridge-port ждёт порт 1-65535 или off, получено: $n"
+                [ -n "$n" ] || die "protect: --bridge-port ждёт порт 1-65535 (несколько — через запятую) или off"
+                _bridge_ports "$n" "" "protect --bridge-port" >/dev/null || exit 1
                 BRIDGE_PORT=$n; shift ;;
             *) die "protect: неизвестный аргумент $1" ;;
         esac

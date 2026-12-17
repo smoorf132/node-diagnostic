@@ -139,6 +139,14 @@ if command -v nft >/dev/null 2>&1 && ip netns add ndprot 2>/dev/null; then
     pp bridge port 9443
     [ -z "$(lnum 'dport 8443')" ] && [ -n "$(lnum 'tcp dport 9443 ip saddr @bridge4')" ] \
         && ok "bridge port 9443: правило перенесено" || bad "bridge port: смена порта"
+    pp bridge port 8443,8444
+    [ -z "$(lnum 'dport 9443')" ] && [ -n "$(lnum 'tcp dport { 8443, 8444 } ip saddr @bridge4')" ] \
+        && [ -n "$(lnum 'tcp dport { 8443, 8444 } ip6 saddr @bridge6')" ] \
+        && ok "bridge port 8443,8444: одно правило на оба порта" || { bad "bridge port: несколько портов"; cat /tmp/it-pl.log; }
+    h1=$(ip netns exec ndprot nft -a list chain inet node_protect input | grep '"nd:bridge"' | md5sum)
+    pp bridge port 8444 8443
+    h2=$(ip netns exec ndprot nft -a list chain inet node_protect input | grep '"nd:bridge"' | md5sum)
+    [ "$h1" = "$h2" ] && ok "bridge port: тот же набор портов — правила не пересоздаются" || bad "bridge port: лишняя пересборка правил"
     pp bridge port off
     [ -z "$(lnum '"nd:bridge"')" ] && pset bridge4 | grep -q '203.0.113.7' \
         && ok "bridge port off: правил нет, пул сохранён" || bad "bridge port off"

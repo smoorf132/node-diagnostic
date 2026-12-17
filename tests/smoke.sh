@@ -147,6 +147,26 @@ grep -q 'BRIDGE_PORT=""' "$hb/protect.conf" && ! grep -q '"nd:bridge"' "$hb/fire
     && grep -A4 'set bridge6' "$hb/firewall.nft" | grep -q '2001:db8:1::5' \
     && ok "protect bridge port off: правило снято, пул сохранён" || bad "protect bridge port off"
 bash modules/protect.sh bridge port 22 --out "$hb" >/dev/null 2>&1 && bad "bridge port 22 принят" || ok "bridge port: отказ на порт SSH"
+# несколько портов мостов: запятая/пробел, канон по возрастанию без дублей, nft-множество, ufw через запятую
+PROTECT_PERSIST="$hb/persist.nft" bash modules/protect.sh bridge port 8444,8443 8444 --out "$hb" >/dev/null 2>&1
+grep -q 'BRIDGE_PORT="8443 8444"' "$hb/protect.conf" \
+    && grep -q 'tcp dport { 8443, 8444 } ip saddr @bridge4 counter accept comment "nd:bridge"' "$hb/firewall.nft" \
+    && grep -q 'tcp dport { 8443, 8444 } ip6 saddr @bridge6' "$hb/firewall.nft" \
+    && grep -q 'to any port 8443,8444 proto tcp' "$hb/firewall-ufw.sh" \
+    && ok "protect bridge port 8443,8444: оба порта в conf/nft/ufw" || bad "protect bridge port: несколько портов"
+if command -v nft >/dev/null 2>&1 && [ "$(id -u)" -eq 0 ]; then
+    sed -e 's/<PANEL_IP>/198.51.100.1/g' -e 's/<YOUR_SSH_IP>/198.51.100.2/g' \
+        -e 's/<NODE_PORT>/2222/g' "$hb/firewall.nft" > "$hb/fw.checked.nft"
+    nft -c -f "$hb/fw.checked.nft" >/dev/null 2>&1 && ok "nft -c: firewall с несколькими портами мостов валиден" \
+        || bad "nft -c отверг firewall с несколькими портами мостов"
+fi
+bash modules/protect.sh bridge port 8443,443 --out "$hb" >/dev/null 2>&1 && bad "bridge port 8443,443 принят" || ok "bridge port: отказ, если в списке 443"
+bash modules/protect.sh bridge port 8443,x --out "$hb" >/dev/null 2>&1 && bad "bridge port 8443,x принят" || ok "bridge port: отказ на мусор в списке"
+grep -q 'BRIDGE_PORT="8443 8444"' "$hb/protect.conf" && ok "bridge port: отказ не трогает conf" || bad "bridge port: отказ изменил conf"
+bash modules/protect.sh --bridge-port 9443,9444 --out "$hb" >/dev/null 2>&1
+grep -q 'BRIDGE_PORT="9443 9444"' "$hb/protect.conf" && grep -q 'tcp dport { 9443, 9444 }' "$hb/firewall.nft" \
+    && ok "protect --bridge-port 9443,9444" || bad "protect --bridge-port со списком"
+PROTECT_PERSIST="$hb/persist.nft" bash modules/protect.sh bridge port off --out "$hb" >/dev/null 2>&1
 bash modules/protect.sh trust add nope --out "$hb" >/dev/null 2>&1 && bad "trust add мусор принят" || ok "trust add отвергает мусор"
 # без прошлой генерации: только conf, BAN_NETS не затирается пустым
 ng=$(mktemp -d)

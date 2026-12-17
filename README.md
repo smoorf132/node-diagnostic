@@ -182,7 +182,7 @@ sudo bash node-diagnostic.sh protect --panel-ip <IP_панели> --ssh-from 100
 - **`--hy2 y|n`** — есть ли Hysteria2/QUIC на 443/udp. `n` закрывает 443/udp и в `firewall.nft`, и в `firewall-ufw.sh`. Без флага — как раньше, открыт (меню спрашивает явно).
 - Широкие префиксы в trusted и bridge: `/0` не принимается никогда, короче `/8` (v4) и `/32` (v6) — только с подтверждением в терминале или `ND_WIDE_OK=1`. trusted `/0` выключил бы лимиты всем, а bridge `/0` открыл бы порт с proxy-protocol всем: подмена IP клиента ломает учёт IP в Remnawave.
 - **trusted4/6** (`--trust IP|CIDR`, повторяемый, v4 и v6) — адреса, которые на 443 проходят **мимо per-IP лимитов** (`conn443` 2048 соединений, `syn443` 200 SYN/с): CGNAT-шлюзы, мосты, которые ходят на 443. Правила `nd:trusted` стоят до лимитов, `banned4` сильнее.
-- **порт мостов** (`--bridge-port 8443`, пул `--bridge-from IP|CIDR`) — порт для мостов и балансеров (xray с proxy-protocol). Открыт **только** пулу `bridge4/6`, лимитов нет: за одним IP балансера идут все его клиенты. Порт не может совпасть с 443/80/SSH/NODE_PORT. Пустой пул — порт закрыт для всех.
+- **порт мостов** (`--bridge-port 8443`, несколько — через запятую: `--bridge-port 8443,8444`; пул `--bridge-from IP|CIDR`) — порты для мостов и балансеров (xray с proxy-protocol). Открыты **только** пулу `bridge4/6` (один пул на все порты), лимитов нет: за одним IP балансера идут все его клиенты. Порт не может совпасть с 443/80/SSH/NODE_PORT. Пустой пул — порты закрыты для всех.
 
 Параметры генерации сохраняются в `<каталог>/protect.conf`. Повторный `protect` без флагов берёт их оттуда (флаг > переменная окружения > conf > автодетект), списки trusted/bridge объединяются.
 
@@ -193,6 +193,7 @@ sudo rr protect trust add 192.0.2.0/24 2001:db8::/32   # trusted4/6
 sudo rr protect trust del 192.0.2.0/24
 sudo rr protect trust list                             # conf + живые set'ы + счётчики правил
 sudo rr protect bridge port 8443                       # открыть порт мостов (off — закрыть, пул остаётся)
+sudo rr protect bridge port 8443,8444                  # несколько портов (список заменяет прежний)
 sudo rr protect bridge add 80.79.117.98                # IP балансера / моста
 sudo rr protect bridge list
 ```

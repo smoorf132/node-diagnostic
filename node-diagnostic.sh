@@ -48,11 +48,11 @@ node-diagnostic.sh v$ND_VERSION — модульный тулкит ноды (Re
                                  --all включает irqbalance+journald; --zram (zram-swap) — только явно
                                  --from-findings — только фиксы по находкам последней диагностики
   protect  [--role node|balancer] [--panel-ip IP] [--node-port N] [--ssh-from IP|CIDR|any] [--out DIR]
-           [--hy2 y|n] [--trust IP|CIDR]... [--bridge-port N|off] [--bridge-from IP|CIDR]...
+           [--hy2 y|n] [--trust IP|CIDR]... [--bridge-port N[,N…]|off] [--bridge-from IP|CIDR]...
                                  Защита под Remnawave (firewall/SSH) — ГЕНЕРАЦИЯ, не применяет
                                  SSH по умолчанию: подсеть NetBird, если сессия через неё, иначе твой IP
   protect trust  {add|del IP|CIDR…|list}
-  protect bridge {add|del IP|CIDR…|port N|off|list}
+  protect bridge {add|del IP|CIDR…|port N[,N…]|off|list}
                                  На лету: trusted4/6 (443 мимо per-IP лимитов), порт мостов/балансеров
                                  и его пул bridge4/6 — conf, firewall.nft и живая таблица node_protect
   bbr3     [--status|--install|--dry-run|--yes]
@@ -209,6 +209,8 @@ menu_diagnose() {
 }
 
 is_port() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
+# список портов через запятую/пробел (8443,8444)
+is_ports() { local p n=0; for p in ${1//,/ }; do is_port "$p" || return 1; n=1; done; [ "$n" = 1 ]; }
 
 menu_protect() {
     if [ ! -t 0 ]; then run protect; return; fi
@@ -286,10 +288,10 @@ menu_protect_gen() {
     done
     if case "$yn" in y|Y|yes|д|да) true ;; *) false ;; esac; then
         while true; do
-            printf "  Порт мостов ${DIM}[Enter — 8443]${NC}: "
+            printf "  Порт мостов ${DIM}[Enter — 8443; несколько — через запятую: 8443,8444]${NC}: "
             read -r bp; bp=${bp:-8443}
-            is_port "$bp" && break
-            echo -e "    ${Y}порт — это число 1-65535${NC}"
+            is_ports "$bp" && { bp=${bp// /,}; break; }
+            echo -e "    ${Y}порт — это число 1-65535 (несколько — через запятую)${NC}"
         done
         while true; do
             printf "  IP/подсети мостов и балансеров ${DIM}[через пробел; можно позже: rr protect bridge add]${NC}: "
@@ -319,7 +321,7 @@ menu_protect_nets() {   # trust|bridge
     echo
     echo -e "    ${C}${BOLD}[1]${NC} Добавить IP/подсети"
     echo -e "    ${C}${BOLD}[2]${NC} Удалить IP/подсети"
-    [ "$k" = bridge ] && echo -e "    ${C}${BOLD}[3]${NC} Порт мостов ${DIM}(число или off)${NC}"
+    [ "$k" = bridge ] && echo -e "    ${C}${BOLD}[3]${NC} Порт мостов ${DIM}(число, несколько через запятую, или off)${NC}"
     echo -e "    ${C}${BOLD}[0]${NC} Назад"
     printf "  ${BOLD}Выбор${NC}: "; read -r c; echo
     case "$c" in
@@ -332,7 +334,7 @@ menu_protect_nets() {   # trust|bridge
             if [ "$c" = 1 ]; then run protect "$k" add "${_NETS[@]}"; else run protect "$k" del "${_NETS[@]}"; fi ;;
         3)
             [ "$k" = bridge ] || return 0
-            printf "  Порт мостов ${DIM}[Enter — 8443, off — закрыть]${NC}: "; read -r p
+            printf "  Порт мостов ${DIM}[Enter — 8443; 8443,8444 — несколько; off — закрыть]${NC}: "; read -r p
             run protect bridge port "${p:-8443}" ;;
         *) return 0 ;;
     esac
